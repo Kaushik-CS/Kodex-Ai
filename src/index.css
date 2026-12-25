@@ -348,8 +348,9 @@ kbd{font:500 11px "JetBrains Mono",monospace;border:1px solid var(--bd);border-b
 .hint{animation:hnt 3.6s ease-in-out infinite alternate}
 @keyframes hnt{from{transform:translateY(0);opacity:.85}to{transform:translateY(-5px);opacity:1}}
 /* realistic 3D cover */
-#gl{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:pointer;opacity:0;transition:opacity .9s ease;outline:none}
+#gl{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:pointer;opacity:0;transition:opacity .25s ease-out;outline:none}
 #hero.gl #gl{opacity:1}
+#hero:not(.gl):before,#hero:not(.gl):after{display:none}
 #hero.gl .fw,#hero.gl:before{display:none}
 #hero.gl:after{display:block;left:0;top:0;width:100%;height:100%;transform:none;filter:none;animation:none;opacity:1;background:radial-gradient(ellipse at 50% 46%,transparent 48%,rgba(0,0,0,.72))}
 .gl-on #pt{display:none}.gl-on:not(.inapp) #cur{display:none}
@@ -446,7 +447,10 @@ h1:after{display:none}
 .wr{animation:none}
 .tl:after{display:none}
 .front:after{display:none}
-#hero.gl .hint{text-shadow:none}
+#hero.gl .hint{text-shadow:none;animation:hntFloat 3.4s ease-in-out infinite alternate}
+@keyframes hntFloat{from{transform:translateY(0);opacity:.82}to{transform:translateY(-5px);opacity:1}}
+#hero.gl .hint b{letter-spacing:-.01em;margin-bottom:6px}
+.skipi{transition:color .22s ease,border-color .22s ease,transform .22s ease}.skipi:hover{transform:translateY(-1px)}
 .srch.open,.sit:hover{box-shadow:none}
 /* logo: simple vector mark */
 .logo:before{content:"";width:32px;height:32px;border:0;border-radius:0;box-shadow:none;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect x='.5' y='.5' width='39' height='39' rx='10' fill='%230e1512' stroke='%231f2a25'/%3E%3Cpath d='M13 9v22' stroke='%23ffffff' stroke-width='4' stroke-linecap='round' fill='none'/%3E%3Cpath d='M29 9L13 20l16 11' stroke='%2310b981' stroke-width='4' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E") center/contain no-repeat}

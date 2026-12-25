@@ -62,9 +62,7 @@ function makeNoiseCanvas(w: number, h: number, amp: number): HTMLCanvasElement {
 function makeLogoCanvas(im: HTMLImageElement): HTMLCanvasElement {
   const c = makeCanvas(1024, 1024);
   const g = c.getContext('2d')!;
-  g.fillStyle = '#06120c';
-  g.fillRect(0, 0, 1024, 1024);
-  const w = 760;
+  const w = 780;
   const h = (w * im.height) / (im.width || 1);
   g.drawImage(im, (1024 - w) / 2, (1024 - h) / 2, w, h);
   return c;
@@ -283,36 +281,6 @@ export default function HeroBook3D({
     desk.receiveShadow = true;
     scene.add(desk);
 
-    // Ambient mist particles
-    const mistCount = 34;
-    const mistPos = new Float32Array(mistCount * 3);
-    for (let i = 0; i < mistCount; i++) {
-      mistPos[i * 3] = (Math.random() - 0.5) * 2.4;
-      mistPos[i * 3 + 1] = 0.4 + Math.random() * 2.2;
-      mistPos[i * 3 + 2] = (Math.random() - 0.5) * 2.8;
-    }
-    const mistGeo = new THREE.BufferGeometry();
-    mistGeo.setAttribute('position', new THREE.BufferAttribute(mistPos, 3));
-    const mistSprite = makeCanvas(64, 64);
-    const mx = mistSprite.getContext('2d')!;
-    const mr = mx.createRadialGradient(32, 32, 0, 32, 32, 32);
-    mr.addColorStop(0, 'rgba(97,242,81,.55)');
-    mr.addColorStop(1, 'rgba(97,242,81,0)');
-    mx.fillStyle = mr;
-    mx.fillRect(0, 0, 64, 64);
-    const mist = new THREE.Points(
-      mistGeo,
-      new THREE.PointsMaterial({
-        size: 0.6,
-        map: makeTexture(mistSprite, true),
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-      }),
-    );
-    scene.add(mist);
-
     // Paper texture generator
     let seed = 11;
     const rand = () => {
@@ -402,6 +370,8 @@ export default function HeroBook3D({
     let t00 = -1;
     let hov = 0;
     let tilt = 0;
+    let scx = 0;
+    let scy = 0;
     const look = new THREE.Vector3();
 
     let bookGroup: THREE.Group | null = null;
@@ -490,10 +460,14 @@ export default function HeroBook3D({
       const t = now / 1000;
       const M = pointerRef.current;
       if (t00 < 0) t00 = t;
-      const intro = easeInOutCubic(clamp01((t - t00) / 2.6));
+      const intro = easeInOutCubic(clamp01((t - t00) / 1.9));
       const op = openFlagRef.current;
       if (op && openStart < 0) openStart = t;
       if (!op && openStart >= 0) openStart = -1;
+
+      // Velvet-smooth spring-damped pointer tracking
+      scx = lerp(scx, M.cx, 0.055);
+      scy = lerp(scy, M.cy, 0.055);
 
       const DUR = 3;
       const u = openStart < 0 ? 0 : clamp01((t - openStart) / DUR);
@@ -502,11 +476,12 @@ export default function HeroBook3D({
       const tt = Math.max(0, u - 0.5);
 
       const near =
-        Math.hypot(M.px - window.innerWidth / 2, M.py - window.innerHeight * 0.55) <
-        Math.min(window.innerWidth, window.innerHeight) * 0.3;
-      hov = lerp(hov, !op && near ? 0.1 : 0, 0.06);
-      const settle = u > 0.5 ? Math.exp(-tt * 16) * Math.sin(tt * 70) * 0.045 : 0;
-      const ang = c * Math.PI * 0.955 + hov + settle;
+        Math.hypot(M.px - window.innerWidth / 2, M.py - window.innerHeight * 0.52) <
+        Math.min(window.innerWidth, window.innerHeight) * 0.31;
+      hov = lerp(hov, !op && near ? 0.15 : 0, 0.055);
+      const breathe = !op ? 0.014 + Math.sin(t * 1.15) * 0.011 : 0;
+      const settle = u > 0.5 ? Math.exp(-tt * 15) * Math.sin(tt * 68) * 0.045 : 0;
+      const ang = c * Math.PI * 0.955 + hov + breathe + settle;
 
       if (coverPivot && bookGroup) {
         coverPivot.rotation.z = ang;
@@ -516,42 +491,44 @@ export default function HeroBook3D({
           easeInOutCubic(clamp01(ang / (Math.PI * 0.96))),
         );
         for (let i = 0; i < NL; i++) {
-          const pr = easeInOutCubic(clamp01((u - 0.28 - 0.06 * i) / 0.36));
+          const pr = easeInOutCubic(clamp01((u - 0.25 - 0.058 * i) / 0.36));
+          const flutter = !op && near ? Math.sin(t * 2.1 + i * 0.7) * 0.008 * (NL - i) : 0;
           setLeaf(
             leaves[i],
-            pr * Math.PI,
+            pr * Math.PI + flutter,
             lerp(TOP + 0.0035 * (NL - i), bt + 0.007 + i * 0.012, pr),
-            0.9 + 0.16 * i,
+            0.95 + 0.18 * i,
           );
         }
-        tilt = lerp(tilt, M.cy * 0.06 * (1 - k), 0.05);
+        tilt = lerp(tilt, scy * 0.065 * (1 - k), 0.06);
+        const floatY = (0.045 + Math.sin(t * 0.95) * 0.028) * (1 - k);
         bookGroup.position.x = lerp(-W / 2, 0, k);
-        bookGroup.position.y = 0;
-        bookGroup.rotation.x = tilt;
+        bookGroup.position.y = floatY;
+        bookGroup.rotation.x = tilt + Math.sin(t * 0.65) * 0.015 * (1 - k);
         bookGroup.rotation.y =
-          -0.16 * (1 - k) + Math.sin(t * 0.35) * 0.05 * (1 - k) + (1 - intro) * 0.55;
+          -0.16 * (1 - k) +
+          scx * 0.08 * (1 - k) +
+          Math.sin(t * 0.42) * 0.055 * (1 - k) +
+          (1 - intro) * 0.18;
       }
 
       const dolly = 1 - intro;
       const orb = Math.sin(k * Math.PI);
       camera.position.set(
-        lerp(1.1, 0, k) + M.cx * 0.7 + Math.sin(t * 0.3) * 0.28 - orb * 1.1,
-        lerp(4.1, 6.5, k) - M.cy * 0.35 + Math.sin(t * 0.22) * 0.1 + dolly * 1.2,
-        lerp(6.5, 3.7, k) + dolly * 3.2,
+        lerp(0.95, 0, k) + scx * 0.85 + Math.sin(t * 0.32) * 0.32 - orb * 1.1,
+        lerp(4.05, 6.5, k) - scy * 0.42 + Math.sin(t * 0.26) * 0.14 + dolly * 0.75,
+        lerp(6.25, 3.7, k) + dolly * 1.15,
       );
-      look.set(0, lerp(0.25, 0, k), lerp(0, 0.15, k));
+      look.set(0, lerp(0.24, 0, k), lerp(0, 0.15, k));
       camera.lookAt(look);
-      key.position.x = -3.5 + Math.sin(t * 0.2) * 0.3;
-      glowLight.intensity = lerp(glowLight.intensity, op ? 2.4 * clamp01((u - 0.22) / 0.45) : 0, 0.08);
 
-      const mp = mist.geometry.attributes.position as THREE.BufferAttribute;
-      for (let m2 = 0; m2 < mp.count; m2++) {
-        let my = mp.getY(m2) + 0.0045;
-        if (my > 3) my = 0.4;
-        mp.setY(m2, my);
-        mp.setX(m2, mp.getX(m2) + Math.sin(t * 0.4 + m2) * 0.0012);
-      }
-      mp.needsUpdate = true;
+      // Gentle studio key & rim breathing
+      key.position.x = -3.4 + Math.sin(t * 0.24) * 0.5;
+      rim.intensity = 1.25 + Math.sin(t * 0.85) * 0.25 + (near && !op ? 0.4 : 0);
+
+      // Interior emerald light spills softly out on hover and blooms on click
+      const targetGlow = op ? 2.6 * clamp01((u - 0.2) / 0.45) : near ? 0.72 : 0.14 + Math.sin(t * 1.15) * 0.08;
+      glowLight.intensity = lerp(glowLight.intensity, targetGlow, 0.07);
 
       renderer.render(scene, camera);
       if (!firstDone) {
@@ -619,26 +596,22 @@ export default function HeroBook3D({
         const gm = makeCanvas(CW, CW);
         const gx = gm.getContext('2d')!;
         const gi = gx.createImageData(CW, CW);
+        // Clean alpha shadows so semi-transparent anti-alias halos never smudge the leather cover
         for (let p = 0; p < d.length; p += 4) {
           const r = d[p];
           const gg = d[p + 1];
           const b = d[p + 2];
-          const gold = r + gg + b > 200 || (gg - r > 35 && gg > 60) ? 255 : 0;
+          const a = d[p + 3];
+          const isLogo = a > 125;
+          if (!isLogo) {
+            d[p + 3] = a > 40 ? Math.round((a - 40) * 1.2) : 0;
+          }
+          const gold = isLogo && (r + gg + b > 260 || (gg - r > 40 && gg > 70)) ? 255 : 0;
           gi.data[p] = gi.data[p + 1] = gi.data[p + 2] = gold;
           gi.data[p + 3] = 255;
         }
+        sx.putImageData(id, 0, 0);
         gx.putImageData(gi, 0, 0);
-        const fade = (ctx: CanvasRenderingContext2D) => {
-          ctx.globalCompositeOperation = 'destination-in';
-          const f = ctx.createRadialGradient(CW / 2, CW / 2, CW * 0.46, CW / 2, CW / 2, CW * 0.72);
-          f.addColorStop(0, 'rgba(0,0,0,1)');
-          f.addColorStop(1, 'rgba(0,0,0,0)');
-          ctx.fillStyle = f;
-          ctx.fillRect(0, 0, CW, CW);
-          ctx.globalCompositeOperation = 'source-over';
-        };
-        fade(sx);
-        fade(gx);
         g.drawImage(s, 0, y0);
         mg.drawImage(gm, 0, y0);
         rg.globalCompositeOperation = 'difference';
@@ -675,10 +648,10 @@ export default function HeroBook3D({
         roughness: 1,
         bumpMap: cb,
         bumpScale: 0.008,
-        envMapIntensity: 1.2,
+        envMapIntensity: 1.25,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: coverTex,
-        emissiveIntensity: 0.55,
+        emissiveIntensity: 0.28,
       });
 
       const ec = makeCanvas(512, 704);
@@ -866,42 +839,44 @@ export default function HeroBook3D({
         </button>
       </div>
 
-      {/* CSS 3D fallback book (shown automatically when WebGL is unavailable) */}
-      <div className="fw">
-        <div
-          className="bk"
-          tabIndex={0}
-          role="button"
-          aria-label="Open the book to start"
-          onClick={handleOpenBook}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              handleOpenBook();
-            }
-          }}
-        >
-          <div className="cv">
-            <div className="inside" />
-            <div className="fc front">
-              <div className="t">
-                KODEX <i>AI</i>
+      {/* CSS 3D fallback book (rendered ONLY when WebGL fails so it never flashes upright before 3D loads) */}
+      {glFailed && (
+        <div className="fw">
+          <div
+            className="bk"
+            tabIndex={0}
+            role="button"
+            aria-label="Open the book to start"
+            onClick={handleOpenBook}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                handleOpenBook();
+              }
+            }}
+          >
+            <div className="cv">
+              <div className="inside" />
+              <div className="fc front">
+                <div className="t">
+                  KODEX <i>AI</i>
+                </div>
+                <div className="s m">INTELLIGENT CODE REVIEW</div>
               </div>
-              <div className="s m">INTELLIGENT CODE REVIEW</div>
             </div>
+            <div className="cast" />
+            {[0, 1, 2, 3].map((idx) => (
+              <div key={idx} className="lv" style={{'--i': idx} as React.CSSProperties} />
+            ))}
+            <div className="fc back" />
+            <div className="sd sp" />
+            <div className="sd pgs" />
+            <div className="sd tp" />
+            <div className="sd bt" />
+            <div className="shd" />
           </div>
-          <div className="cast" />
-          {[0, 1, 2, 3].map((idx) => (
-            <div key={idx} className="lv" style={{'--i': idx} as React.CSSProperties} />
-          ))}
-          <div className="fc back" />
-          <div className="sd sp" />
-          <div className="sd pgs" />
-          <div className="sd tp" />
-          <div className="sd bt" />
-          <div className="shd" />
         </div>
-      </div>
+      )}
 
       <div className="hint">
         <b>Intelligent Code Review. Smarter Engineering.</b>
