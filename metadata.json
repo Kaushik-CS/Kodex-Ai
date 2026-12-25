@@ -1,0 +1,6 @@
+{
+  "name": "Brevity",
+  "description": "A focused AI text summarizer with live streaming output, format and length controls, input validation, and server-side processing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
