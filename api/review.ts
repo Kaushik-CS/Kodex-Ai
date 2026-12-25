@@ -1,13 +1,14 @@
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import {
-  MODEL_ID,
-  addLineNumbers,
-  buildSystemInstruction,
   getGeminiClient,
   isRateLimited,
-  mapGeminiError,
+  streamReviewWithFallback,
   validateReviewPayload,
 } from '../server/reviewCore.ts';
+
+export const config = {
+  maxDuration: 60,
+};
 
 interface VercelRequest extends IncomingMessage {
   body?: unknown;
@@ -22,7 +23,7 @@ function sendJson(res: ServerResponse, status: number, payload: Record<string, u
 }
 
 function writeSse(res: ServerResponse, payload: Record<string, unknown>): void {
-  if (!res.writableEnded) {
+  if (!res.writableEnded && !res.destroyed) {
     res.write(`data: ${JSON.stringify(payload)}\n\n`);
   }
 }
@@ -110,34 +111,9 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   const ai = getGeminiClient();
   if (!ai) {
     sendJson(res, 503, {
-      error: 'The AI service is not configured yet. Please add GEMINI_API_KEY in Vercel Environment Variables.',
+      error:
+        'The AI service is not configured yet. Please add GEMINI_API_KEY in Vercel Environment Variables.',
     });
-    return;
-  }
-
-  let clientClosed = false;
-  res.on('close', () => {
-    if (!res.writableEnded) {
-      clientClosed = true;
-    }
-  });
-
-  let stream: AsyncIterable<{event_type: string; delta?: {type?: string; text?: string}}>;
-  try {
-    stream = (await ai.interactions.create({
-      model: MODEL_ID,
-      input: `Review this ${validated.language} code in "${validated.mode}" mode. Lines are 1-indexed for reference:\n\n<source_code>\n${addLineNumbers(validated.code)}\n</source_code>`,
-      system_instruction: buildSystemInstruction(validated.language, validated.mode),
-      generation_config: {
-        thinking_level: 'low',
-      },
-      stream: true,
-      store: false,
-    })) as AsyncIterable<{event_type: string; delta?: {type?: string; text?: string}}>;
-  } catch (error) {
-    const mapped = mapGeminiError(error);
-    console.error('[api/review] upstream initialization failed:', mapped.status);
-    sendJson(res, mapped.status, {error: mapped.message});
     return;
   }
 
@@ -147,38 +123,26 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
-
-  let emittedAnyText = false;
+  if (!res.writableEnded && !res.destroyed) {
+    res.write(': connected\n\n');
+  }
 
   try {
-    for await (const event of stream) {
-      if (clientClosed) break;
-      if (
-        event.event_type === 'step.delta' &&
-        event.delta?.type === 'text' &&
-        typeof event.delta.text === 'string' &&
-        event.delta.text.length > 0
-      ) {
-        emittedAnyText = true;
-        writeSse(res, {type: 'delta', text: event.delta.text});
-      }
-    }
+    const result = await streamReviewWithFallback({
+      ai,
+      code: validated.code,
+      language: validated.language,
+      mode: validated.mode,
+      shouldAbort: () => Boolean(res.writableEnded || res.destroyed),
+      onDelta: (text) => writeSse(res, {type: 'delta', text}),
+    });
 
-    if (!clientClosed) {
-      if (!emittedAnyText) {
-        writeSse(res, {
-          type: 'error',
-          message: 'No review output was returned. Please try again with different code.',
-        });
-      } else {
+    if (!res.writableEnded && !res.destroyed) {
+      if (result.ok) {
         writeSse(res, {type: 'done'});
+      } else {
+        writeSse(res, {type: 'error', message: result.message});
       }
-    }
-  } catch (error) {
-    if (!clientClosed) {
-      const mapped = mapGeminiError(error);
-      console.error('[api/review] stream interrupted:', mapped.status);
-      writeSse(res, {type: 'error', message: mapped.message});
     }
   } finally {
     if (!res.writableEnded) {

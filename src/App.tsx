@@ -577,6 +577,13 @@ export default function App() {
         throw new Error(serverError);
       }
 
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('text/event-stream')) {
+        throw new Error(
+          `Unexpected response from server (${contentType || 'unknown type'}). Please check that /api/review is deployed correctly.`,
+        );
+      }
+
       if (!response.body) {
         throw new Error('Streaming is not supported in this browser response.');
       }
@@ -590,57 +597,68 @@ export default function App() {
       let streamError = '';
       let doneReceived = false;
 
+      const processEvent = (evt: string) => {
+        const dataLines = evt
+          .split('\n')
+          .filter((l) => l.startsWith('data:'))
+          .map((l) => l.slice(5).trim());
+        if (dataLines.length === 0) return;
+        const jsonStr = dataLines.join('');
+        let msg: {type?: string; text?: string; message?: string};
+        try {
+          msg = JSON.parse(jsonStr);
+        } catch {
+          return;
+        }
+
+        if (msg.type === 'delta' && typeof msg.text === 'string') {
+          rawText += msg.text;
+          const parsed = parseStreamedReview(rawText);
+          if (parsed.meta) {
+            finalMeta = parsed.meta;
+            setMeta(parsed.meta);
+          }
+          if (parsed.startedSectionCount > 0) {
+            setSkGone(true);
+            finalSections = parsed.sections;
+            setSections(parsed.sections);
+            setShownCount(parsed.startedSectionCount);
+            setActiveSectionIndex(parsed.activeSectionIndex);
+            const pct = Math.min(
+              0.95,
+              0.1 + (parsed.startedSectionCount / SECTION_TITLES.length) * 0.85,
+            );
+            setProgress(pct);
+            setBtnLabel(`Analyzing ${Math.round(pct * 100)}%`);
+          }
+        } else if (msg.type === 'error') {
+          streamError = msg.message || 'The review stream was interrupted.';
+        } else if (msg.type === 'done') {
+          doneReceived = true;
+        }
+      };
+
       while (true) {
         const {done, value} = await reader.read();
         if (done) break;
-        sseBuffer += decoder.decode(value, {stream: true});
+        sseBuffer += decoder.decode(value, {stream: true}).replace(/\r\n/g, '\n');
         const events = sseBuffer.split('\n\n');
         sseBuffer = events.pop() ?? '';
-
         for (const evt of events) {
-          const dataLines = evt
-            .split('\n')
-            .filter((l) => l.startsWith('data:'))
-            .map((l) => l.slice(5).trim());
-          if (dataLines.length === 0) continue;
-          const jsonStr = dataLines.join('');
-          let msg: {type?: string; text?: string; message?: string};
-          try {
-            msg = JSON.parse(jsonStr);
-          } catch {
-            continue;
-          }
-
-          if (msg.type === 'delta' && typeof msg.text === 'string') {
-            rawText += msg.text;
-            const parsed = parseStreamedReview(rawText);
-            if (parsed.meta) {
-              finalMeta = parsed.meta;
-              setMeta(parsed.meta);
-            }
-            if (parsed.startedSectionCount > 0) {
-              setSkGone(true);
-              finalSections = parsed.sections;
-              setSections(parsed.sections);
-              setShownCount(parsed.startedSectionCount);
-              setActiveSectionIndex(parsed.activeSectionIndex);
-              const pct = Math.min(0.95, 0.1 + (parsed.startedSectionCount / SECTION_TITLES.length) * 0.85);
-              setProgress(pct);
-              setBtnLabel(`Analyzing ${Math.round(pct * 100)}%`);
-            }
-          } else if (msg.type === 'error') {
-            streamError = msg.message || 'The review stream was interrupted.';
-          } else if (msg.type === 'done') {
-            doneReceived = true;
-          }
+          processEvent(evt);
         }
+      }
+      if (sseBuffer.trim()) {
+        processEvent(sseBuffer);
       }
 
       if (streamError) {
         throw new Error(streamError);
       }
       if (!rawText.trim() && !doneReceived) {
-        throw new Error('No review content was returned. Please try again.');
+        throw new Error(
+          'The review stream closed before any content arrived. Please retry or check server logs for /api/review.',
+        );
       }
 
       // Final parse pass to guarantee all 8 pages are shown cleanly

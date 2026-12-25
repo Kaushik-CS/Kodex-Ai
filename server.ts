@@ -5,12 +5,9 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {KODEX_LIMITS} from './src/shared/kodex.ts';
 import {
-  MODEL_ID,
-  addLineNumbers,
-  buildSystemInstruction,
   getGeminiClient,
   isRateLimited,
-  mapGeminiError,
+  streamReviewWithFallback,
   validateReviewPayload,
 } from './server/reviewCore.ts';
 
@@ -33,7 +30,7 @@ app.use((_req, res, next) => {
 });
 
 function writeSseEvent(res: express.Response, payload: Record<string, unknown>): void {
-  if (!res.writableEnded) {
+  if (!res.writableEnded && !res.destroyed) {
     res.write(`data: ${JSON.stringify(payload)}\n\n`);
   }
 }
@@ -70,72 +67,32 @@ app.post('/api/review', async (req, res) => {
     return;
   }
 
-  let clientClosed = false;
-  res.on('close', () => {
-    if (!res.writableEnded) {
-      clientClosed = true;
-    }
-  });
-
-  let stream: AsyncIterable<{event_type: string; delta?: {type?: string; text?: string}}>;
-  try {
-    stream = (await ai.interactions.create({
-      model: MODEL_ID,
-      input: `Review this ${validated.language} code in "${validated.mode}" mode. Lines are 1-indexed for reference:\n\n<source_code>\n${addLineNumbers(validated.code)}\n</source_code>`,
-      system_instruction: buildSystemInstruction(validated.language, validated.mode),
-      generation_config: {
-        thinking_level: 'low',
-      },
-      stream: true,
-      store: false,
-    })) as AsyncIterable<{event_type: string; delta?: {type?: string; text?: string}}>;
-  } catch (error) {
-    const mapped = mapGeminiError(error);
-    console.error('[review] upstream initialization failed:', mapped.status);
-    res.status(mapped.status).json({error: mapped.message});
-    return;
-  }
-
   res.status(200);
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders();
-
-  let emittedAnyText = false;
+  if (!res.writableEnded && !res.destroyed) {
+    res.write(': connected\n\n');
+  }
 
   try {
-    for await (const event of stream) {
-      if (clientClosed) {
-        break;
-      }
-      if (
-        event.event_type === 'step.delta' &&
-        event.delta?.type === 'text' &&
-        typeof event.delta.text === 'string' &&
-        event.delta.text.length > 0
-      ) {
-        emittedAnyText = true;
-        writeSseEvent(res, {type: 'delta', text: event.delta.text});
-      }
-    }
+    const result = await streamReviewWithFallback({
+      ai,
+      code: validated.code,
+      language: validated.language,
+      mode: validated.mode,
+      shouldAbort: () => Boolean(res.writableEnded || res.destroyed),
+      onDelta: (text) => writeSseEvent(res, {type: 'delta', text}),
+    });
 
-    if (!clientClosed) {
-      if (!emittedAnyText) {
-        writeSseEvent(res, {
-          type: 'error',
-          message: 'No review output was returned. Please try again with different code.',
-        });
-      } else {
+    if (!res.writableEnded && !res.destroyed) {
+      if (result.ok) {
         writeSseEvent(res, {type: 'done'});
+      } else {
+        writeSseEvent(res, {type: 'error', message: result.message});
       }
-    }
-  } catch (error) {
-    if (!clientClosed) {
-      const mapped = mapGeminiError(error);
-      console.error('[review] stream interrupted:', mapped.status);
-      writeSseEvent(res, {type: 'error', message: mapped.message});
     }
   } finally {
     if (!res.writableEnded) {

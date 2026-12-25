@@ -8,7 +8,106 @@ import {
   type ReviewMode,
 } from '../src/shared/kodex.ts';
 
-export const MODEL_ID = 'gemini-helium';
+export const MODEL_ID = 'gemini-3.5-flash-lite';
+export const FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-helium'] as const;
+
+export interface StreamEvent {
+  event_type?: string;
+  delta?: {type?: string; text?: string};
+  error?: {message?: string; code?: string};
+}
+
+export async function streamReviewWithFallback(params: {
+  ai: GoogleGenAI;
+  code: string;
+  language: Language;
+  mode: ReviewMode;
+  shouldAbort: () => boolean;
+  onDelta: (text: string) => void;
+}): Promise<{ok: true} | {ok: false; status: number; message: string}> {
+  let lastError: unknown = null;
+  let lastStreamErrorMessage = '';
+
+  for (const model of FALLBACK_MODELS) {
+    if (params.shouldAbort()) {
+      return {ok: false, status: 499, message: 'Request cancelled.'};
+    }
+
+    let emittedAny = false;
+    try {
+      const stream = (await params.ai.interactions.create({
+        model,
+        input: `Review this ${params.language} code in "${params.mode}" mode. Lines are 1-indexed for reference:\n\n<source_code>\n${addLineNumbers(params.code)}\n</source_code>`,
+        system_instruction: buildSystemInstruction(params.language, params.mode),
+        generation_config: {
+          thinking_level: 'low',
+        },
+        stream: true,
+        store: false,
+      })) as AsyncIterable<StreamEvent>;
+
+      let streamFailed = false;
+      for await (const event of stream) {
+        if (params.shouldAbort()) {
+          return {ok: false, status: 499, message: 'Request cancelled.'};
+        }
+        if (
+          event.event_type === 'step.delta' &&
+          event.delta?.type === 'text' &&
+          typeof event.delta.text === 'string' &&
+          event.delta.text.length > 0
+        ) {
+          emittedAny = true;
+          params.onDelta(event.delta.text);
+        } else if (event.event_type === 'error') {
+          streamFailed = true;
+          const errMsg = event.error?.message || '';
+          const errCode = (event.error?.code || '').toLowerCase();
+          console.error(`[review] model=${model} stream error event:`, errCode, errMsg);
+          lastStreamErrorMessage =
+            errCode === 'service_unavailable' || errMsg.toLowerCase().includes('high demand')
+              ? 'The AI service is temporarily experiencing high demand. Please wait a moment and click Retry.'
+              : errMsg || 'The AI service returned an error while generating the review.';
+          break;
+        }
+      }
+
+      if (emittedAny && !streamFailed) {
+        return {ok: true};
+      }
+      if (emittedAny && streamFailed) {
+        return {
+          ok: false,
+          status: 502,
+          message:
+            lastStreamErrorMessage ||
+            'The review stream was interrupted. Please click Retry to try again.',
+        };
+      }
+      // If no text was emitted yet, continue loop to try the next fallback model.
+    } catch (error) {
+      lastError = error;
+      const mapped = mapGeminiError(error);
+      console.error(`[review] model=${model} init/stream failed:`, mapped.status);
+      if (emittedAny || mapped.status === 400) {
+        return {ok: false, status: mapped.status, message: mapped.message};
+      }
+    }
+  }
+
+  if (lastStreamErrorMessage) {
+    return {ok: false, status: 503, message: lastStreamErrorMessage};
+  }
+  if (lastError) {
+    const mapped = mapGeminiError(lastError);
+    return {ok: false, status: mapped.status, message: mapped.message};
+  }
+  return {
+    ok: false,
+    status: 502,
+    message: 'No review output was returned. Please try again with different code.',
+  };
+}
 
 export function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim() || '';
