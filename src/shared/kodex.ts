@@ -357,3 +357,117 @@ export function buildPlainTextReport(sections: ReviewSection[], meta: ReviewMeta
     .join('\n\n');
   return `${header}\n${body}`;
 }
+
+export function detectLanguage(code: string): Language | null {
+  const s = code.trim();
+  if (s.length < 10) return null;
+
+  const scores: Record<Language, number> = {
+    'C++': 0,
+    Python: 0,
+    Java: 0,
+    JavaScript: 0,
+    TypeScript: 0,
+    C: 0,
+    Go: 0,
+    Rust: 0,
+  };
+
+  const add = (lang: Language, re: RegExp, weight = 1) => {
+    if (re.test(s)) scores[lang] += weight;
+  };
+
+  // Rust
+  add('Rust', /\bfn\s+main\s*\(/, 4);
+  add('Rust', /\bprintln!\s*\(/, 4);
+  add('Rust', /\buse\s+std::/, 4);
+  add('Rust', /\blet\s+mut\s+/, 3);
+  add('Rust', /\bpub\s+(?:fn|struct|enum|impl)\b/, 3);
+  add('Rust', /\bimpl\b[\s\S]{0,40}\{/, 2);
+  add('Rust', /->\s*(?:Result|Option)</, 3);
+  add('Rust', /\bfn\s+\w+\s*\(/, 2);
+
+  // Go
+  add('Go', /\bpackage\s+main\b/, 5);
+  add('Go', /\bfmt\.(?:Print|Sprintf|Errorf)/, 4);
+  add('Go', /\bfunc\s+\w*\s*\(/, 3);
+  add('Go', /:=/, 2);
+  add('Go', /\bdefer\s+/, 2);
+  add('Go', /\bimport\s+\(/, 3);
+
+  // Python
+  add('Python', /\bdef\s+\w+\s*\([^)]*\)\s*(?:->\s*[^:]+)?:/, 4);
+  add('Python', /\bif\s+__name__\s*==\s*['"]__main__['"]\s*:/, 5);
+  add('Python', /\bfrom\s+[\w.]+\s+import\s+/, 4);
+  add('Python', /\belif\b[^:]*:/, 3);
+  add('Python', /\bprint\s*\(/, 2);
+  add('Python', /\bself\./, 2);
+  add('Python', /\b(?:None|True|False)\b/, 1);
+  add('Python', /^\s*import\s+\w+(?:\s+as\s+\w+)?\s*$/m, 3);
+  add('Python', /\bfor\s+\w+\s+in\s+.+:/, 2);
+  add('Python', /^\s*#\s+/m, 1);
+
+  // Java
+  add('Java', /\bpublic\s+static\s+void\s+main\s*\(/, 5);
+  add('Java', /\bSystem\.out\.print/, 5);
+  add('Java', /\bpublic\s+(?:class|interface|enum)\s+\w+/, 4);
+  add('Java', /\b(?:ArrayList|HashMap|LinkedList|Scanner)</, 3);
+  add('Java', /@Override\b/, 3);
+  add('Java', /\bprivate\s+(?:static\s+)?(?:final\s+)?[\w<>]+\s+\w+/, 2);
+  add('Java', /\bthrows\s+\w+Exception\b/, 3);
+
+  // C++
+  add('C++', /#include\s*<(?:iostream|vector|algorithm|map|unordered_map|set|string|memory|sstream)>/, 5);
+  add('C++', /\bstd::/, 4);
+  add('C++', /\bcout\s*<<|\bcin\s*>>/, 4);
+  add('C++', /\bnullptr\b/, 3);
+  add('C++', /\btemplate\s*</, 3);
+  add('C++', /\busing\s+namespace\s+std\b/, 5);
+  add('C++', /\b(?:vector|pair|unordered_map|shared_ptr|unique_ptr)</, 3);
+
+  // C
+  add('C', /#include\s*<(?:stdio|stdlib|string|stdint|stdbool|math)\.h>/, 5);
+  add('C', /\b(?:printf|scanf|fprintf|fgets)\s*\(/, 4);
+  add('C', /\b(?:malloc|calloc|realloc|free)\s*\(/, 3);
+  add('C', /\btypedef\s+struct\b/, 3);
+  add('C', /\bint\s+main\s*\(\s*(?:void|int\s+argc)/, 3);
+
+  // TypeScript
+  add('TypeScript', /\binterface\s+\w+\s*(?:extends\s+\w+\s*)?\{/, 4);
+  add('TypeScript', /\btype\s+\w+\s*=\s*/, 3);
+  add('TypeScript', /(?<!:):\s*(?:string|number|boolean|unknown|never|any|void)\b/, 3);
+  add('TypeScript', /\bas\s+const\b|\breadonly\s+/, 3);
+  add('TypeScript', /\bimport\s+type\s+/, 4);
+  add('TypeScript', /\bReact\.(?:FC|ReactNode|CSSProperties)\b/, 3);
+
+  // JavaScript
+  add('JavaScript', /\bconsole\.(?:log|warn|error)\s*\(/, 3);
+  add('JavaScript', /\b(?:const|let|var)\s+\w+\s*=/, 2);
+  add('JavaScript', /\bfunction\s+\w+\s*\(/, 2);
+  add('JavaScript', /=>\s*(?:\{|\(|[\w'"`])/, 2);
+  add('JavaScript', /\b(?:document|window)\.\w+/, 3);
+  add('JavaScript', /\bmodule\.exports\b|\brequire\s*\(/, 3);
+  add('JavaScript', /\bexport\s+(?:default|const|function)\b/, 2);
+  add('JavaScript', /\basync\s+function\b|\bawait\s+fetch\s*\(/, 2);
+
+  // Prefer TypeScript over JavaScript when clear TS annotations exist
+  if (scores.TypeScript >= 3 && scores.JavaScript > 0) {
+    scores.TypeScript += 2;
+  }
+  // Prefer C++ over C when C++ standard headers/features appear
+  if (scores['C++'] >= 3 && scores.C > 0) {
+    scores['C++'] += 1;
+  }
+
+  let best: Language | null = null;
+  let bestScore = 0;
+  for (const lang of LANGUAGES) {
+    if (scores[lang] > bestScore) {
+      bestScore = scores[lang];
+      best = lang;
+    }
+  }
+
+  return bestScore >= 2 ? best : null;
+}
+

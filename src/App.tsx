@@ -12,6 +12,7 @@ import {
   buildMarkdownReport,
   buildPlainTextReport,
   buildSeveritySummary,
+  detectLanguage,
   extractFirstCodeBlock,
   isLanguage,
   isReviewMode,
@@ -210,6 +211,8 @@ export default function App() {
   const runBtnRef = useRef<HTMLButtonElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const toastTimerRef = useRef<number>(0);
+  const manualLangRef = useRef(false);
+  const skipNextDetectRef = useRef(false);
 
   const showToast = useCallback((text: string) => {
     setToastMsg(text);
@@ -469,9 +472,15 @@ export default function App() {
     reader.onload = () => {
       const text = String(reader.result ?? '');
       setCode(text.slice(0, KODEX_LIMITS.maxChars + 1));
+      manualLangRef.current = false;
       const ext = (file.name.split('.').pop() || '').toLowerCase();
-      if (EXT_TO_LANG[ext]) setLanguage(EXT_TO_LANG[ext]);
-      setHelperMsg(`Loaded ${file.name}.`);
+      const detected = EXT_TO_LANG[ext] ?? detectLanguage(text);
+      if (detected) {
+        setLanguage(detected);
+        setHelperMsg(`Loaded ${file.name} — detected ${detected}.`);
+      } else {
+        setHelperMsg(`Loaded ${file.name}.`);
+      }
       setErrorMsg('');
     };
     reader.onerror = () => setHelperMsg('Could not read that file.');
@@ -492,7 +501,14 @@ export default function App() {
         return;
       }
       setCode(text.slice(0, KODEX_LIMITS.maxChars + 1));
-      setHelperMsg('Pasted from clipboard.');
+      manualLangRef.current = false;
+      const detected = detectLanguage(text);
+      if (detected) {
+        setLanguage(detected);
+        setHelperMsg(`Pasted from clipboard — detected ${detected}.`);
+      } else {
+        setHelperMsg('Pasted from clipboard.');
+      }
       setErrorMsg('');
     } catch {
       setHelperMsg(tip);
@@ -506,6 +522,7 @@ export default function App() {
       setStreaming(false);
     }
     setCode('');
+    manualLangRef.current = false;
     setErrorMsg('');
     setHelperMsg('Or type, press Ctrl+V, or drop a file on the editor.');
     setBtnState('idle');
@@ -736,6 +753,7 @@ export default function App() {
     setStreaming(false);
     setErrorMsg('');
     setCode(rec.c);
+    manualLangRef.current = true;
     setLanguage(rec.l);
     setMode(rec.m);
     setMeta(rec.meta);
@@ -1134,7 +1152,10 @@ export default function App() {
                 <select
                   id="lang"
                   value={language}
-                  onChange={(e) => setLanguage(e.target.value as Language)}
+                  onChange={(e) => {
+                    manualLangRef.current = true;
+                    setLanguage(e.target.value as Language);
+                  }}
                 >
                   {LANGUAGES.map((l) => (
                     <option key={l} value={l}>
@@ -1161,6 +1182,7 @@ export default function App() {
                 type="button"
                 className="lk"
                 onClick={() => {
+                  manualLangRef.current = false;
                   setLanguage('C++');
                   setMode('Bug Detection');
                   setCode(SAMPLE_CODE);
@@ -1247,8 +1269,43 @@ export default function App() {
                   placeholder="Paste your source code here to begin intelligent analysis..."
                   value={code}
                   onChange={(e) => {
-                    setCode(e.target.value);
+                    const nextCode = e.target.value;
+                    setCode(nextCode);
                     if (errorMsg) setErrorMsg('');
+                    if (skipNextDetectRef.current) {
+                      skipNextDetectRef.current = false;
+                      return;
+                    }
+                    if (!nextCode.trim()) {
+                      manualLangRef.current = false;
+                      setHelperMsg('Or type, press Ctrl+V, or drop a file on the editor.');
+                      return;
+                    }
+                    if (!manualLangRef.current) {
+                      const detected = detectLanguage(nextCode);
+                      if (detected && detected !== language) {
+                        setLanguage(detected);
+                        setHelperMsg(`Detected ${detected}.`);
+                      }
+                    }
+                  }}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData?.getData('text') || '';
+                    if (!pasted.trim()) return;
+                    const ta = e.currentTarget;
+                    const replacingMost =
+                      !code.trim() || ta.selectionEnd - ta.selectionStart >= code.length * 0.5;
+                    const detected = detectLanguage(pasted);
+                    if (replacingMost || detected) {
+                      manualLangRef.current = false;
+                    }
+                    if (detected) {
+                      skipNextDetectRef.current = true;
+                      if (detected !== language) {
+                        setLanguage(detected);
+                      }
+                      setHelperMsg(`Detected ${detected}.`);
+                    }
                   }}
                   onScroll={(e) => {
                     if (gutterRef.current) {
