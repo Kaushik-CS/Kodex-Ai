@@ -1,6 +1,7 @@
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import {
   getGeminiClient,
+  isCrossOriginRequest,
   isRateLimited,
   streamReviewWithFallback,
   validateReviewPayload,
@@ -64,9 +65,18 @@ async function readJsonBody(req: VercelRequest): Promise<unknown> {
 }
 
 function getClientIp(req: IncomingMessage): string {
+  const realIp = req.headers['x-real-ip'];
+  if (typeof realIp === 'string' && realIp.trim()) {
+    return realIp.trim();
+  }
+  const vercelFwd = req.headers['x-vercel-forwarded-for'];
+  if (typeof vercelFwd === 'string' && vercelFwd.trim()) {
+    return vercelFwd.split(',')[0].trim();
+  }
   const fwd = req.headers['x-forwarded-for'];
   if (typeof fwd === 'string' && fwd.trim()) {
-    return fwd.split(',')[0].trim();
+    const parts = fwd.split(',').map((p) => p.trim()).filter(Boolean);
+    return parts[parts.length - 1] || 'unknown';
   }
   return req.socket?.remoteAddress || 'unknown';
 }
@@ -78,6 +88,11 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     sendJson(res, 405, {error: 'Method not allowed. Use POST.'});
+    return;
+  }
+
+  if (isCrossOriginRequest(req.headers)) {
+    sendJson(res, 403, {error: 'Cross-origin requests are not allowed.'});
     return;
   }
 

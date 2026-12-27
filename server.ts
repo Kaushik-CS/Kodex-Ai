@@ -6,6 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {KODEX_LIMITS} from './src/shared/kodex.ts';
 import {
   getGeminiClient,
+  isCrossOriginRequest,
   isRateLimited,
   streamReviewWithFallback,
   validateReviewPayload,
@@ -45,6 +46,11 @@ app.get('/api/health', (_req, res) => {
 });
 
 app.post('/api/review', async (req, res) => {
+  if (isCrossOriginRequest(req.headers)) {
+    res.status(403).json({error: 'Cross-origin requests are not allowed.'});
+    return;
+  }
+
   const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
   if (isRateLimited(clientIp)) {
     res.status(429).json({

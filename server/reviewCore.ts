@@ -61,13 +61,22 @@ export async function streamReviewWithFallback(params: {
           params.onDelta(event.delta.text);
         } else if (event.event_type === 'error') {
           streamFailed = true;
-          const errMsg = event.error?.message || '';
+          const errMsg = (event.error?.message || '').toLowerCase();
           const errCode = (event.error?.code || '').toLowerCase();
-          console.error(`[review] model=${model} stream error event:`, errCode, errMsg);
-          lastStreamErrorMessage =
-            errCode === 'service_unavailable' || errMsg.toLowerCase().includes('high demand')
-              ? 'The AI service is temporarily experiencing high demand. Please wait a moment and click Retry.'
-              : errMsg || 'The AI service returned an error while generating the review.';
+          console.error(`[review] model=${model} stream error event:`, errCode);
+          if (errCode === 'service_unavailable' || errMsg.includes('high demand')) {
+            lastStreamErrorMessage =
+              'The AI service is temporarily experiencing high demand. Please wait a moment and click Retry.';
+          } else if (errCode === 'resource_exhausted' || errMsg.includes('quota') || errMsg.includes('rate limit')) {
+            lastStreamErrorMessage =
+              'The AI service is temporarily rate-limited or out of quota. Please wait a moment and try again.';
+          } else if (errCode === 'permission_denied' || errMsg.includes('api key')) {
+            lastStreamErrorMessage =
+              'The AI service could not verify the configured API key. Please check GEMINI_API_KEY in your environment settings and try again.';
+          } else {
+            lastStreamErrorMessage =
+              'The AI service returned an error while generating the review. Please click Retry to try again.';
+          }
           break;
         }
       }
@@ -147,6 +156,20 @@ export function isRateLimited(ip: string): boolean {
     }
   }
   return false;
+}
+
+export function isCrossOriginRequest(headers: Record<string, string | string[] | undefined>): boolean {
+  const originRaw = headers['origin'];
+  if (typeof originRaw !== 'string' || !originRaw.trim()) return false;
+  const hostRaw = headers['x-forwarded-host'] ?? headers['host'];
+  const host = (Array.isArray(hostRaw) ? hostRaw[0] : hostRaw)?.split(',')[0]?.trim().toLowerCase();
+  if (!host) return false;
+  try {
+    const originHost = new URL(originRaw).host.toLowerCase();
+    return originHost !== host;
+  } catch {
+    return true;
+  }
 }
 
 export function buildSystemInstruction(language: Language, mode: ReviewMode): string {
